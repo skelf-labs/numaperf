@@ -1,5 +1,7 @@
 //! Memory prefaulting strategies.
 
+use crate::huge::HugePageMode;
+
 /// Controls how memory pages are faulted in after allocation.
 ///
 /// On Linux, memory is lazily allocated: pages are only backed by
@@ -37,18 +39,35 @@ impl Prefault {
     ///
     /// The caller must ensure that `ptr` is valid for `len` bytes
     /// and that the memory is writable.
-    pub(crate) unsafe fn execute(&self, ptr: *mut u8, len: usize) {
+    pub(crate) unsafe fn execute(&self, ptr: *mut u8, len: usize, huge: HugePageMode) {
         match self {
             Self::None => {}
-            Self::Touch => touch_sequential(ptr, len),
-            Self::ParallelTouch => touch_parallel(ptr, len),
+            Self::Touch => touch_sequential(ptr, len, stride(huge)),
+            Self::ParallelTouch => touch_parallel(ptr, len, stride(huge)),
         }
     }
 }
 
+/// Distance between prefault writes: the larger of the system page size and
+/// the page size of `huge`.
+fn stride(huge: HugePageMode) -> usize {
+    #[cfg(unix)]
+    let system_page_size = {
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if size > 0 {
+            size as usize
+        } else {
+            0
+        }
+    };
+    #[cfg(not(unix))]
+    let system_page_size = 0;
+
+    system_page_size.max(huge.page_size())
+}
+
 /// Touch pages sequentially.
-unsafe fn touch_sequential(ptr: *mut u8, len: usize) {
-    let page_size = 4096usize;
+unsafe fn touch_sequential(ptr: *mut u8, len: usize, page_size: usize) {
     let mut offset = 0;
 
     while offset < len {
@@ -59,18 +78,18 @@ unsafe fn touch_sequential(ptr: *mut u8, len: usize) {
 }
 
 /// Touch pages in parallel.
-unsafe fn touch_parallel(ptr: *mut u8, len: usize) {
+unsafe fn touch_parallel(ptr: *mut u8, len: usize, page_size: usize) {
     use std::thread;
 
-    let page_size = 4096usize;
     let num_threads = thread::available_parallelism()
         .map(|p| p.get())
         .unwrap_or(4)
         .min(16); // Cap at 16 threads
 
     // For small regions, just use sequential
-    if len < num_threads * page_size * 256 {
-        touch_sequential(ptr, len);
+    // Saturate: with 1 GiB pages this threshold can exceed a 32-bit usize.
+    if len < page_size.saturating_mul(num_threads * 256) {
+        touch_sequential(ptr, len, page_size);
         return;
     }
 
@@ -128,7 +147,7 @@ mod tests {
     fn test_touch_sequential() {
         let mut buffer = vec![0xFFu8; 4096 * 10];
         unsafe {
-            touch_sequential(buffer.as_mut_ptr(), buffer.len());
+            touch_sequential(buffer.as_mut_ptr(), buffer.len(), 4096);
         }
         // First byte of each page should be 0
         for i in 0..10 {
@@ -140,11 +159,37 @@ mod tests {
     fn test_touch_parallel() {
         let mut buffer = vec![0xFFu8; 4096 * 1000];
         unsafe {
-            touch_parallel(buffer.as_mut_ptr(), buffer.len());
+            touch_parallel(buffer.as_mut_ptr(), buffer.len(), 4096);
         }
         // First byte of each page should be 0
         for i in 0..1000 {
             assert_eq!(buffer[i * 4096], 0);
+        }
+    }
+
+    #[test]
+    fn test_stride() {
+        #[cfg(unix)]
+        let system = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        #[cfg(not(unix))]
+        let system = 4096;
+
+        assert_eq!(stride(HugePageMode::None), system.max(4096));
+        assert_eq!(stride(HugePageMode::TransparentOn), system.max(4096));
+        assert_eq!(stride(HugePageMode::Explicit2MB), 2 << 20);
+        assert_eq!(stride(HugePageMode::Explicit1GB), 1 << 30);
+    }
+
+    #[test]
+    fn test_execute_steps_by_huge_page_size() {
+        let page = HugePageMode::Explicit2MB.page_size();
+        for prefault in [Prefault::Touch, Prefault::ParallelTouch] {
+            let mut buffer = vec![0xFFu8; 2 * page];
+            unsafe {
+                prefault.execute(buffer.as_mut_ptr(), buffer.len(), HugePageMode::Explicit2MB);
+            }
+            let touched: Vec<usize> = (0..buffer.len()).filter(|&i| buffer[i] == 0).collect();
+            assert_eq!(touched, vec![0, page]);
         }
     }
 }
