@@ -41,7 +41,10 @@ use crate::syscall;
 /// ```
 pub struct NumaRegion {
     ptr: *mut u8,
+    /// Length requested by the caller.
     len: usize,
+    /// Length of the underlying mapping, used to unmap it.
+    mapped_len: usize,
     policy: MemPolicy,
     enforcement: EnforcementLevel,
 }
@@ -99,6 +102,18 @@ impl NumaRegion {
         // Allocate memory
         let result = syscall::mmap_anon(size, huge)?;
 
+        Self::from_mapping(result, size, policy, huge, prefault, mode)
+    }
+
+    /// Bind and prefault a fresh mapping, taking ownership of it.
+    fn from_mapping(
+        result: syscall::MmapResult,
+        size: usize,
+        policy: MemPolicy,
+        huge: HugePageMode,
+        prefault: Prefault,
+        mode: HardMode,
+    ) -> Result<Self, NumaError> {
         // Apply NUMA policy
         let enforcement = match syscall::mbind(result.ptr, result.len, &policy) {
             Ok(level) => level,
@@ -124,20 +139,33 @@ impl NumaRegion {
             ));
         }
 
+        // THP advice is advisory: report a failure without failing hard mode.
+        let enforcement = match result.madvise_error {
+            Some(err) => with_madvise_result(enforcement, huge, Err(err)),
+            None => enforcement,
+        };
+
         // Prefault pages
         unsafe {
-            prefault.execute(result.ptr, result.len);
+            prefault.execute(result.ptr, result.len, huge);
         }
 
         Ok(Self {
             ptr: result.ptr,
-            len: result.len,
+            len: size,
+            mapped_len: result.len,
             policy,
             enforcement,
         })
     }
 
     /// Get the size of the region in bytes.
+    ///
+    /// This is the size requested when the region was created. For
+    /// [`HugePageMode::Explicit2MB`] and [`HugePageMode::Explicit1GB`] on
+    /// Linux, the underlying mapping is rounded up to a whole number of huge
+    /// pages; the region keeps that rounded length internally to unmap it,
+    /// while `len()` and the slices it returns cover only the requested size.
     #[inline]
     pub fn len(&self) -> usize {
         self.len
@@ -158,6 +186,13 @@ impl NumaRegion {
     }
 
     /// Get the enforcement level achieved for this region.
+    ///
+    /// If the kernel rejects the `madvise` call for
+    /// [`HugePageMode::TransparentOn`] or [`HugePageMode::TransparentOff`],
+    /// a strict level is downgraded to best-effort and the reason describes
+    /// the failure. An already degraded level is kept and the failure is
+    /// appended to its reason. This downgrade does not make
+    /// [`HardMode::Strict`] fail, since hard mode applies to the memory policy.
     #[inline]
     pub fn enforcement(&self) -> &EnforcementLevel {
         &self.enforcement
@@ -220,10 +255,37 @@ impl NumaRegion {
     }
 }
 
+/// Fold the outcome of the THP `madvise` call into the enforcement level.
+fn with_madvise_result(
+    enforcement: EnforcementLevel,
+    huge: HugePageMode,
+    result: std::io::Result<()>,
+) -> EnforcementLevel {
+    let Err(err) = result else {
+        return enforcement;
+    };
+    let advice = if matches!(huge, HugePageMode::TransparentOff) {
+        "MADV_NOHUGEPAGE"
+    } else {
+        "MADV_HUGEPAGE"
+    };
+    let failure = format!("madvise({}) failed: {}", advice, err);
+
+    match enforcement {
+        EnforcementLevel::Strict => EnforcementLevel::best_effort(failure),
+        EnforcementLevel::BestEffort { reason } => {
+            EnforcementLevel::best_effort(format!("{}; {}", reason, failure))
+        }
+        EnforcementLevel::None { reason } => {
+            EnforcementLevel::none(format!("{}; {}", reason, failure))
+        }
+    }
+}
+
 impl Drop for NumaRegion {
     fn drop(&mut self) {
         // Best effort unmapping - ignore errors
-        let _ = syscall::munmap(self.ptr, self.len);
+        let _ = syscall::munmap(self.ptr, self.mapped_len);
     }
 }
 
@@ -353,5 +415,81 @@ mod tests {
         .expect("allocation should succeed");
 
         assert_eq!(region.len(), 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn test_madvise_failure_downgrades_enforcement() {
+        let huge = HugePageMode::TransparentOn;
+        let err = || std::io::Error::from_raw_os_error(libc::EINVAL);
+
+        let ok = with_madvise_result(EnforcementLevel::Strict, huge, Ok(()));
+        assert!(ok.is_strict());
+
+        let level = with_madvise_result(EnforcementLevel::Strict, huge, Err(err()));
+        assert!(level.is_best_effort());
+        let reason = level.reason().unwrap();
+        assert!(reason.contains("madvise(MADV_HUGEPAGE) failed"));
+        assert!(reason.contains(&err().to_string()));
+
+        let level = with_madvise_result(
+            EnforcementLevel::none("mbind failed"),
+            HugePageMode::TransparentOff,
+            Err(err()),
+        );
+        assert!(level.is_none());
+        let reason = level.reason().unwrap();
+        assert!(reason.starts_with("mbind failed; madvise(MADV_NOHUGEPAGE) failed"));
+    }
+
+    #[test]
+    fn test_region_reports_madvise_failure() {
+        let huge = HugePageMode::TransparentOn;
+        let mut mapping = syscall::mmap_anon(4096, huge).expect("mmap should succeed");
+        mapping.madvise_error = Some(std::io::Error::from_raw_os_error(libc::EINVAL));
+
+        let region = NumaRegion::from_mapping(
+            mapping,
+            4096,
+            MemPolicy::Local,
+            huge,
+            Prefault::None,
+            HardMode::Soft,
+        )
+        .expect("a failed madvise should not fail the allocation");
+
+        assert!(!region.enforcement().is_strict());
+        let reason = region.enforcement().reason().unwrap();
+        assert!(reason.contains("madvise(MADV_HUGEPAGE) failed"));
+    }
+
+    /// Maps 1 MiB with explicit 2 MiB huge pages and checks that it unmaps.
+    ///
+    /// Requires free 2 MiB huge pages (`vm.nr_hugepages > 0`). To run it:
+    ///
+    /// ```text
+    /// sudo sysctl vm.nr_hugepages=4
+    /// cargo test -p numaperf-mem -- --ignored
+    /// ```
+    ///
+    /// If the default huge page size is not 2 MiB, reserve pages with
+    /// `echo 4 | sudo tee /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages`.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "linux")]
+    fn test_explicit_2mb_unmaps() {
+        let region = NumaRegion::anon(
+            1 << 20,
+            MemPolicy::Local,
+            HugePageMode::Explicit2MB,
+            Prefault::Touch,
+        )
+        .expect("hugetlb mapping should succeed (is vm.nr_hugepages > 0?)");
+
+        assert_eq!(region.len(), 1 << 20);
+        assert_eq!(region.mapped_len, 2 << 20);
+
+        // Unmap with the length `Drop` would use, so an error is observed.
+        let region = std::mem::ManuallyDrop::new(region);
+        syscall::munmap(region.ptr, region.mapped_len).expect("munmap should succeed");
     }
 }

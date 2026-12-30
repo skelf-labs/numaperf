@@ -19,7 +19,24 @@ mod mpol {
 /// Result of an mmap operation.
 pub struct MmapResult {
     pub ptr: *mut u8,
+    /// Length of the mapping; rounded up to whole huge pages for explicit modes.
     pub len: usize,
+    /// Error from `madvise` if the requested THP advice was rejected.
+    pub madvise_error: Option<io::Error>,
+}
+
+/// Length to map for a request of `size` bytes.
+///
+/// Explicit huge page modes round up to a whole number of huge pages,
+/// because `munmap` rejects a hugetlb length that is not a multiple of the
+/// huge page size. Other modes keep `size`. Returns `None` on overflow.
+#[cfg(target_os = "linux")]
+pub fn rounded_len(size: usize, mode: HugePageMode) -> Option<usize> {
+    if !mode.is_explicit() {
+        return Some(size);
+    }
+    let mask = mode.page_size() - 1;
+    size.checked_add(mask).map(|len| len & !mask)
 }
 
 /// Allocate anonymous memory with mmap.
@@ -32,13 +49,20 @@ pub fn mmap_anon(size: usize, huge: HugePageMode) -> Result<MmapResult, NumaErro
         flags |= libc::MAP_HUGETLB;
         if matches!(huge, HugePageMode::Explicit1GB) {
             flags |= libc::MAP_HUGE_1GB;
+        } else {
+            // Request 2 MiB explicitly so the mapping matches `rounded_len`
+            // even when the kernel's default huge page size differs.
+            flags |= libc::MAP_HUGE_2MB;
         }
     }
+
+    let len = rounded_len(size, huge)
+        .ok_or_else(|| NumaError::allocation(size, io::Error::from_raw_os_error(libc::ENOMEM)))?;
 
     let ptr = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
-            size,
+            len,
             libc::PROT_READ | libc::PROT_WRITE,
             flags,
             -1,
@@ -53,17 +77,26 @@ pub fn mmap_anon(size: usize, huge: HugePageMode) -> Result<MmapResult, NumaErro
     let ptr = ptr as *mut u8;
 
     // Apply madvise for transparent huge pages
-    match huge {
+    let ret = match huge {
         HugePageMode::TransparentOn => unsafe {
-            libc::madvise(ptr as *mut libc::c_void, size, libc::MADV_HUGEPAGE);
+            libc::madvise(ptr as *mut libc::c_void, len, libc::MADV_HUGEPAGE)
         },
         HugePageMode::TransparentOff => unsafe {
-            libc::madvise(ptr as *mut libc::c_void, size, libc::MADV_NOHUGEPAGE);
+            libc::madvise(ptr as *mut libc::c_void, len, libc::MADV_NOHUGEPAGE)
         },
-        _ => {}
-    }
+        _ => 0,
+    };
+    let madvise_error = if ret != 0 {
+        Some(io::Error::last_os_error())
+    } else {
+        None
+    };
 
-    Ok(MmapResult { ptr, len: size })
+    Ok(MmapResult {
+        ptr,
+        len,
+        madvise_error,
+    })
 }
 
 /// Unmap memory.
@@ -180,7 +213,11 @@ pub fn mmap_anon(size: usize, _huge: HugePageMode) -> Result<MmapResult, NumaErr
         ));
     }
 
-    Ok(MmapResult { ptr, len: size })
+    Ok(MmapResult {
+        ptr,
+        len: size,
+        madvise_error: None,
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -226,6 +263,43 @@ mod tests {
         }
 
         munmap(result.ptr, result.len).expect("munmap should succeed");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_rounded_len_explicit() {
+        for mode in [HugePageMode::Explicit2MB, HugePageMode::Explicit1GB] {
+            let page = mode.page_size();
+            assert_eq!(rounded_len(0, mode), Some(0));
+            assert_eq!(rounded_len(1, mode), Some(page));
+            assert_eq!(rounded_len(page - 1, mode), Some(page));
+            assert_eq!(rounded_len(page, mode), Some(page));
+            assert_eq!(rounded_len(page + 1, mode), Some(2 * page));
+            assert_eq!(rounded_len(usize::MAX, mode), None);
+        }
+        assert_eq!(
+            rounded_len(1 << 20, HugePageMode::Explicit2MB),
+            Some(2 << 20)
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_rounded_len_non_explicit_unchanged() {
+        for mode in [
+            HugePageMode::None,
+            HugePageMode::TransparentOn,
+            HugePageMode::TransparentOff,
+        ] {
+            assert_eq!(rounded_len(1000, mode), Some(1000));
+            assert_eq!(rounded_len(usize::MAX, mode), Some(usize::MAX));
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn test_mmap_overflow_is_error() {
+        assert!(mmap_anon(usize::MAX, HugePageMode::Explicit2MB).is_err());
     }
 
     #[test]

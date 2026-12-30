@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `CpuSet` implements `FromStr`; parse error cases are covered by tests (#17)
 
+### Fixed
+
+- Explicit huge-page regions are rounded to whole huge pages so they unmap cleanly; THP advice failures are reported; prefault steps by the real page size (#32)
+
 ## [0.2.1] - 2026-12-24
 
 ### Added
