@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `CpuSet` implements `FromStr`; parse error cases are covered by tests (#17)
 
+### Fixed
+
+- Hard-mode detection probes the syscalls instead of requiring CAP_SYS_ADMIN/CAP_SYS_NICE, which mbind and sched_setaffinity do not need (#33)
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

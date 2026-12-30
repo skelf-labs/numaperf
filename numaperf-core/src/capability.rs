@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::Path;
 
+mod probe;
+
 /// Detected system capabilities for NUMA operations.
 ///
 /// This struct provides information about what NUMA features are available
@@ -28,9 +30,9 @@ use std::path::Path;
 /// ```
 #[derive(Debug, Clone)]
 pub struct Capabilities {
-    /// Has CAP_SYS_ADMIN (for strict memory binding with MPOL_BIND).
+    /// The get_mempolicy/mbind probe succeeded for MPOL_BIND on scratch memory.
     pub strict_memory_binding: bool,
-    /// Has CAP_SYS_NICE (for strict CPU affinity with realtime scheduling).
+    /// The sched_getaffinity/sched_setaffinity probe succeeded for this thread.
     pub strict_cpu_affinity: bool,
     /// Has CAP_IPC_LOCK (for memory locking with mlock).
     pub memory_locking: bool,
@@ -43,23 +45,39 @@ pub struct Capabilities {
 impl Capabilities {
     /// Detect current system capabilities.
     ///
-    /// This reads from `/proc` and `/sys` filesystems to determine
-    /// what NUMA features are available.
+    /// Probes memory binding and CPU affinity, and reads `/proc` and `/sys`
+    /// for memory-locking capabilities, NUMA balancing, and node counts.
+    /// The scratch mapping is unmapped and the current affinity mask is preserved.
     pub fn detect() -> Self {
-        Self {
-            strict_memory_binding: has_capability(CAP_SYS_ADMIN),
-            strict_cpu_affinity: has_capability(CAP_SYS_NICE),
+        Self::detect_with_diagnostics().0
+    }
+
+    /// Detect capabilities and return reasons why hard mode is unavailable.
+    ///
+    /// Unlike [`Self::missing_for_hard_mode`], these messages retain the probe's
+    /// failure reason, including seccomp guidance for EPERM. The returned list
+    /// also includes the NUMA balancing requirement when it is not met.
+    pub fn detect_with_diagnostics() -> (Self, Vec<&'static str>) {
+        let memory = probe::memory_binding();
+        let affinity = probe::cpu_affinity();
+        let caps = Self {
+            strict_memory_binding: memory.is_ok(),
+            strict_cpu_affinity: affinity.is_ok(),
             memory_locking: has_capability(CAP_IPC_LOCK),
             numa_balancing_disabled: check_numa_balancing_disabled(),
             numa_node_count: count_numa_nodes(),
+        };
+        let mut missing: Vec<_> = memory.err().into_iter().chain(affinity.err()).collect();
+        if !caps.numa_balancing_disabled {
+            missing.push(NUMA_BALANCING_REQUIREMENT);
         }
+        (caps, missing)
     }
 
     /// Check if all hard mode requirements are met.
     ///
     /// Hard mode requires:
-    /// - CAP_SYS_ADMIN for strict memory binding
-    /// - CAP_SYS_NICE for strict CPU affinity
+    /// - Successful strict memory binding and CPU affinity probes
     /// - NUMA balancing disabled to prevent kernel migration
     pub fn supports_hard_mode(&self) -> bool {
         self.strict_memory_binding && self.strict_cpu_affinity && self.numa_balancing_disabled
@@ -68,16 +86,19 @@ impl Capabilities {
     /// Get a list of missing capabilities required for hard mode.
     ///
     /// Returns an empty list if `supports_hard_mode()` returns true.
+    /// Use [`Self::detect_with_diagnostics`] for the original probe failure reasons.
     pub fn missing_for_hard_mode(&self) -> Vec<&'static str> {
         let mut missing = Vec::new();
         if !self.strict_memory_binding {
-            missing.push("CAP_SYS_ADMIN (for strict memory binding)");
+            missing.push("strict memory binding (get_mempolicy/mbind probe unavailable)");
         }
         if !self.strict_cpu_affinity {
-            missing.push("CAP_SYS_NICE (for strict CPU affinity)");
+            missing.push(
+                "strict CPU affinity (sched_getaffinity/sched_setaffinity probe unavailable)",
+            );
         }
         if !self.numa_balancing_disabled {
-            missing.push("kernel.numa_balancing=0 (to prevent automatic migration)");
+            missing.push(NUMA_BALANCING_REQUIREMENT);
         }
         missing
     }
@@ -94,7 +115,7 @@ impl Capabilities {
         s.push_str("========================\n");
         s.push_str(&format!("NUMA nodes detected: {}\n", self.numa_node_count));
         s.push_str(&format!(
-            "CAP_SYS_ADMIN (strict memory binding): {}\n",
+            "Strict memory binding (get_mempolicy/mbind probe): {}\n",
             if self.strict_memory_binding {
                 "yes"
             } else {
@@ -102,7 +123,7 @@ impl Capabilities {
             }
         ));
         s.push_str(&format!(
-            "CAP_SYS_NICE (strict CPU affinity): {}\n",
+            "Strict CPU affinity (sched_getaffinity/sched_setaffinity probe): {}\n",
             if self.strict_cpu_affinity {
                 "yes"
             } else {
@@ -157,8 +178,7 @@ impl std::fmt::Display for Capabilities {
 
 // Linux capability numbers from include/uapi/linux/capability.h
 const CAP_IPC_LOCK: u8 = 14;
-const CAP_SYS_ADMIN: u8 = 21;
-const CAP_SYS_NICE: u8 = 23;
+const NUMA_BALANCING_REQUIREMENT: &str = "kernel.numa_balancing=0 (to prevent automatic migration)";
 
 /// Check if the current process has a specific capability.
 ///
@@ -256,19 +276,14 @@ mod tests {
     #[test]
     fn test_capability_bit_check() {
         // Test hex parsing
-        assert!(check_capability_bit("0000000000200000", CAP_SYS_ADMIN)); // bit 21
-        assert!(check_capability_bit("0000000000800000", CAP_SYS_NICE)); // bit 23
         assert!(check_capability_bit("0000000000004000", CAP_IPC_LOCK)); // bit 14
 
         // Full caps (all bits set)
-        assert!(check_capability_bit("ffffffffffffffff", CAP_SYS_ADMIN));
-        assert!(check_capability_bit("ffffffffffffffff", CAP_SYS_NICE));
         assert!(check_capability_bit("ffffffffffffffff", CAP_IPC_LOCK));
 
         // No caps
-        assert!(!check_capability_bit("0000000000000000", CAP_SYS_ADMIN));
-        assert!(!check_capability_bit("0000000000000000", CAP_SYS_NICE));
         assert!(!check_capability_bit("0000000000000000", CAP_IPC_LOCK));
+        assert!(!check_capability_bit("invalid", CAP_IPC_LOCK));
     }
 
     #[test]
@@ -278,8 +293,9 @@ mod tests {
 
         assert!(summary.contains("NUMA System Capabilities"));
         assert!(summary.contains("NUMA nodes detected:"));
-        assert!(summary.contains("CAP_SYS_ADMIN"));
-        assert!(summary.contains("CAP_SYS_NICE"));
+        assert!(summary.contains("Strict memory binding (get_mempolicy/mbind probe)"));
+        assert!(summary.contains("Strict CPU affinity (sched_getaffinity/sched_setaffinity probe)"));
+        assert!(!summary.contains("CAP_SYS_ADMIN"));
         assert!(summary.contains("Hard mode supported:"));
     }
 
@@ -309,7 +325,7 @@ mod tests {
         let caps = Capabilities {
             strict_memory_binding: true,
             strict_cpu_affinity: true,
-            memory_locking: true,
+            memory_locking: false,
             numa_balancing_disabled: true,
             numa_node_count: 2,
         };
@@ -332,7 +348,7 @@ mod tests {
         assert!(!caps.supports_hard_mode());
         let missing = caps.missing_for_hard_mode();
         assert_eq!(missing.len(), 2);
-        assert!(missing.iter().any(|s| s.contains("CAP_SYS_ADMIN")));
+        assert!(missing.iter().any(|s| s.contains("mbind")));
         assert!(missing.iter().any(|s| s.contains("numa_balancing")));
     }
 }

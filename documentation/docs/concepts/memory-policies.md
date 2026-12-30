@@ -93,9 +93,10 @@ let region = NumaRegion::anon(
 
 ### Bind Limitations
 
-- Requires `CAP_SYS_ADMIN` for strict enforcement
+- No capability is needed for your own memory, but seccomp may block the syscall
 - Allocation fails if nodes don't have enough memory
-- In soft mode, may fall back to other nodes
+- On mbind EPERM, soft mode reports best-effort with the policy not applied; it does not retry with `Preferred`
+- Hard mode returns an error when the policy cannot be applied
 
 ## Preferred Policy
 
@@ -124,7 +125,7 @@ let region = NumaRegion::anon(
 |--------|------|-----------|
 | Enforcement | Strict | Soft |
 | Failure mode | Error or degraded | Always succeeds |
-| Privileges | May need CAP_SYS_ADMIN | No special privileges |
+| Privileges | None for own memory; seccomp must allow mbind | None for own memory; seccomp must allow mbind |
 | Use case | Critical data | Nice-to-have locality |
 
 ## Interleave Policy

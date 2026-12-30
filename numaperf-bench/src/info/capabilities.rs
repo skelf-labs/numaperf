@@ -2,7 +2,7 @@
 
 use numaperf::Capabilities;
 
-pub fn print_capabilities(caps: &Capabilities, verbose: bool) {
+pub fn print_capabilities(caps: &Capabilities, missing: &[&str], verbose: bool) {
     println!("Capabilities");
     println!("────────────");
 
@@ -17,11 +17,11 @@ pub fn print_capabilities(caps: &Capabilities, verbose: bool) {
     let check = |ok: bool| if ok { "[+]" } else { "[-]" };
 
     println!(
-        "  {} CAP_SYS_ADMIN (strict memory binding)",
+        "  {} Strict memory binding (get_mempolicy/mbind probe)",
         check(caps.strict_memory_binding)
     );
     println!(
-        "  {} CAP_SYS_NICE (strict CPU affinity)",
+        "  {} Strict CPU affinity (sched_getaffinity/sched_setaffinity probe)",
         check(caps.strict_cpu_affinity)
     );
     println!(
@@ -33,12 +33,22 @@ pub fn print_capabilities(caps: &Capabilities, verbose: bool) {
         check(caps.numa_balancing_disabled)
     );
 
-    if !caps.supports_hard_mode() && verbose {
+    if !missing.is_empty() {
         println!();
-        println!("  To enable hard mode:");
-        println!("    - Run as root, or");
-        println!("    - sudo setcap cap_sys_admin,cap_sys_nice,cap_ipc_lock+ep <binary>");
-        println!("    - echo 0 | sudo tee /proc/sys/kernel/numa_balancing");
+        println!("  Missing for hard mode:");
+        for reason in missing {
+            println!("    - {}", reason);
+        }
+    }
+
+    if verbose {
+        println!();
+        println!(
+            "  Binding your own memory and setting your own thread affinity need no capabilities."
+        );
+        if !caps.numa_balancing_disabled {
+            println!("  Disable NUMA balancing: sudo sysctl -w kernel.numa_balancing=0");
+        }
     }
 
     if caps.is_numa_system() {

@@ -104,30 +104,18 @@ pub fn mbind(ptr: *mut u8, len: usize, policy: &MemPolicy) -> Result<Enforcement
     if ret != 0 {
         let err = io::Error::last_os_error();
 
-        // Check if it's a permission error
+        // Binding our own mapping with flags=0 needs no capability. EPERM is
+        // commonly a container seccomp restriction; no alternate policy is applied.
         if err.raw_os_error() == Some(libc::EPERM) {
-            // In soft mode, we might want to fall back to preferred
             return Ok(EnforcementLevel::best_effort(
-                "mbind failed with EPERM, policy not enforced",
+                "mbind blocked (EPERM), likely by seccomp; policy not applied. Docker's default profile allows it with CAP_SYS_NICE (--cap-add SYS_NICE), or use a custom seccomp profile allowing mbind",
             ));
         }
 
         return Err(NumaError::bind(err));
     }
 
-    // Determine enforcement level
-    let enforcement = match policy {
-        MemPolicy::Bind(_) => {
-            // Bind requires CAP_SYS_ADMIN for strict enforcement
-            // We succeeded, but we can't know if it's truly strict without checking caps
-            EnforcementLevel::Strict
-        }
-        MemPolicy::Preferred(_) | MemPolicy::Interleave(_) | MemPolicy::Local => {
-            EnforcementLevel::Strict
-        }
-    };
-
-    Ok(enforcement)
+    Ok(EnforcementLevel::Strict)
 }
 
 /// Convert MemPolicy to mbind arguments.

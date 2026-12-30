@@ -48,22 +48,21 @@ cat /proc/cmdline | grep numa
 
 ### Permission denied for memory binding
 
-**Symptoms**: `NumaError::IoError` with permission denied when using `MemPolicy::Bind`.
+**Symptoms**: Memory binding reports EPERM; hard mode returns `HardModeUnavailable`.
 
-**Cause**: `MPOL_BIND` strict mode requires `CAP_SYS_ADMIN`.
+**Cause**: The syscall is blocked, likely by a container seccomp profile. `mbind(MPOL_BIND)` on your own memory needs no capability with numaperf's flags.
 
 **Solutions**:
 
 ```bash
-# Option 1: Run as root
-sudo ./your_app
+# Read syscall probe diagnostics
+numaperf-bench info capabilities --verbose
 
-# Option 2: Grant capability
-sudo setcap 'cap_sys_admin+ep' ./your_app
-
-# Option 3: Use soft mode (default)
-# MemPolicy::Bind will fall back to best-effort
+# Allow memory-policy calls in Docker's default seccomp profile
+docker run --cap-add SYS_NICE your-image
 ```
+
+Alternatively, use a custom seccomp profile allowing `get_mempolicy`, `mbind`, and `set_mempolicy`. On EPERM, soft mode reports best-effort with the policy not applied; it does not retry with `Preferred`.
 
 ### Thread affinity not applied
 
@@ -71,7 +70,7 @@ sudo setcap 'cap_sys_admin+ep' ./your_app
 
 **Causes**:
 
-1. Missing `CAP_SYS_NICE`
+1. Seccomp blocks `sched_getaffinity` or `sched_setaffinity` (own-thread affinity needs no capability)
 2. cgroup CPU restrictions
 3. CPU isolation settings
 
@@ -88,10 +87,8 @@ cat /sys/fs/cgroup/$(cat /proc/$(pgrep your_app)/cgroup | cut -d: -f3)/cpuset.cp
 **Solutions**:
 
 ```bash
-# Grant capability
-sudo setcap 'cap_sys_nice+ep' ./your_app
-
-# Or adjust cgroup settings
+# Allow the affinity syscalls in any seccomp profile
+# Adjust cgroup settings to include the requested CPUs
 echo "0-15" > /sys/fs/cgroup/.../cpuset.cpus
 ```
 

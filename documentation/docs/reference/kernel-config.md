@@ -11,8 +11,8 @@ numactl --hardware
 # Check kernel version (4.5+ recommended)
 uname -r
 
-# Check available capabilities
-capsh --print
+# Probe syscall access and check kernel settings
+numaperf-bench info capabilities --verbose
 
 # Verify NUMA sysfs is present
 ls /sys/devices/system/node/
@@ -36,23 +36,21 @@ ls /sys/devices/system/node/
 
 | Capability | Required For | Soft Mode Behavior |
 |------------|--------------|-------------------|
-| None (unprivileged) | Topology discovery, `MPOL_PREFERRED`, thread affinity | Works fully |
-| `CAP_SYS_NICE` | Strict CPU pinning, real-time priorities | Falls back to best-effort affinity |
+| None (unprivileged) | Topology discovery, `MPOL_BIND`, other memory policies, own-thread affinity | Works when syscalls are allowed |
+| `CAP_SYS_NICE` | Real-time priorities; also opens memory-policy calls in Docker's default seccomp profile | On mbind EPERM, best-effort with policy not applied |
 | `CAP_IPC_LOCK` | `mlock()` for pinned pages | Skips memory locking |
-| `CAP_SYS_ADMIN` | `MPOL_BIND` strict enforcement, perf counters | Falls back to preferred policy |
 
-### Granting Capabilities
+### Granting capabilities
+
+Own-memory `mbind(MPOL_BIND)` / `set_mempolicy` and own-thread `sched_setaffinity` need no capability. Only `MPOL_MF_MOVE_ALL` needs `CAP_SYS_NICE`; numaperf uses no migration flags. `CAP_SYS_ADMIN` is not required for binding.
+
+If probes report EPERM, the calls are blocked, likely by seccomp. For Docker's default profile:
 
 ```bash
-# Grant capabilities to a binary
-sudo setcap 'cap_sys_nice,cap_ipc_lock,cap_sys_admin+ep' ./your_binary
-
-# Verify capabilities
-getcap ./your_binary
-
-# Run with specific capabilities
-sudo capsh --caps='cap_sys_nice+eip' -- -c './your_binary'
+docker run --cap-add SYS_NICE your-image
 ```
+
+Alternatively, use a custom seccomp profile allowing `get_mempolicy`, `mbind`, and `set_mempolicy` (and `move_pages` for placement queries). Affinity requires `sched_getaffinity` / `sched_setaffinity` to be allowed. Soft mode does not retry a denied `mbind` with `Preferred`: it reports best-effort with the policy not applied; hard mode returns an error.
 
 ## Unprivileged Features
 
@@ -60,6 +58,7 @@ These work without elevated privileges:
 
 - **Topology discovery**: Full access to `/sys/devices/system/node/`
 - **CPU affinity**: Setting affinity to any CPU the process can access
+- **`MPOL_BIND`**: Strict allocation on allowed nodes, when not blocked by seccomp
 - **`MPOL_PREFERRED`**: Preferred node hint (kernel may ignore under pressure)
 - **`MPOL_LOCAL`**: Use current thread's node
 - **`MPOL_INTERLEAVE`**: Round-robin across nodes
@@ -70,7 +69,6 @@ These work without elevated privileges:
 
 | Feature | Requirement | Alternative |
 |---------|-------------|-------------|
-| `MPOL_BIND` strict | `CAP_SYS_ADMIN` or root | Use `MPOL_PREFERRED` |
 | `mlock()` / `mlockall()` | `CAP_IPC_LOCK` or `RLIMIT_MEMLOCK` | Skip memory locking |
 | Real-time scheduling | `CAP_SYS_NICE` | Use normal priorities |
 | Hardware perf counters | `CAP_PERFMON` or `perf_event_paranoid <= 1` | Use software counters |
@@ -175,8 +173,8 @@ none /mnt/hugepages hugetlbfs defaults,gid=hugetlb,mode=1770 0 0
 Before enabling hard mode, verify:
 
 - [ ] Kernel version 5.4+
-- [ ] `CAP_SYS_ADMIN` or root access (for `MPOL_BIND`)
-- [ ] `CAP_SYS_NICE` (for strict pinning)
+- [ ] `get_mempolicy` / `mbind` probe succeeds on allowed memory nodes
+- [ ] `sched_getaffinity` / `sched_setaffinity` probe succeeds with the current mask
 - [ ] `kernel.numa_balancing=0`
 - [ ] `vm.zone_reclaim_mode=0`
 - [ ] Sufficient huge pages reserved (if using explicit huge pages)

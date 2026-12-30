@@ -13,8 +13,9 @@ pub enum MemPolicy {
     /// Allocation will fail if sufficient memory is not available on
     /// the specified nodes. This is the strongest locality guarantee.
     ///
-    /// Requires `CAP_SYS_ADMIN` for strict enforcement; falls back to
-    /// `Preferred` in soft mode without privileges.
+    /// Binding your own memory needs no capability, but seccomp can block mbind.
+    /// On EPERM, soft mode reports best-effort with the policy not applied;
+    /// it does not retry with `Preferred`. Hard mode returns an error.
     Bind(NodeMask),
 
     /// Prefer allocating from the specified node.

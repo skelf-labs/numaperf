@@ -124,7 +124,6 @@ numaperf 0.2 builds and its tests pass, but it has not been run in CI on a multi
 - **CPU-less (memory-only) nodes** get an unpinned executor worker, and strict mode fails to build ([#26](https://github.com/skelf-labs/numaperf/issues/26)).
 - **Scheduler gaps:** `submit()` always queues on node 0 ([#28](https://github.com/skelf-labs/numaperf/issues/28)), `shutdown_timeout` ignores its timeout ([#27](https://github.com/skelf-labs/numaperf/issues/27)), and idle workers poll every 100 µs instead of being woken ([#29](https://github.com/skelf-labs/numaperf/issues/29)).
 - **Memory placement gaps:** `Prefault::ParallelTouch` does not pin its threads, so `Local` regions can scatter ([#31](https://github.com/skelf-labs/numaperf/issues/31)); explicit huge-page regions that are not a whole number of huge pages fail to unmap ([#32](https://github.com/skelf-labs/numaperf/issues/32)).
-- **Hard-mode detection asks for the wrong capabilities** (`CAP_SYS_ADMIN`/`CAP_SYS_NICE`, which `mbind` and `sched_setaffinity` do not need), so it reports hard mode as unavailable on machines where it works ([#33](https://github.com/skelf-labs/numaperf/issues/33)).
 - **The fallback topology is wrong in containers** with a restricted cpuset ([#15](https://github.com/skelf-labs/numaperf/issues/15)).
 
 ## License
