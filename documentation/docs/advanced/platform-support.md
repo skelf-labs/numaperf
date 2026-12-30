@@ -138,18 +138,15 @@ NUMA-aware VM sizes:
 
 ### Docker
 
-Pass NUMA topology to container:
+Allow memory-policy syscalls in Docker's default seccomp profile:
 
 ```bash
-# Allow access to all NUMA nodes
-docker run --privileged myimage
-
-# Or with specific capabilities
 docker run \
-  --cap-add SYS_ADMIN \
   --cap-add SYS_NICE \
   myimage
 ```
+
+Alternatively, use a custom seccomp profile allowing `get_mempolicy`, `mbind`, and `set_mempolicy` without extra capabilities. Own-thread affinity needs no capability.
 
 Restrict to specific nodes/CPUs:
 
@@ -193,7 +190,6 @@ Similar to Docker:
 
 ```bash
 podman run \
-  --cap-add SYS_ADMIN \
   --cap-add SYS_NICE \
   --cpuset-cpus="0-7" \
   --cpuset-mems="0" \

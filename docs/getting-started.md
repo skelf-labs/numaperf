@@ -44,15 +44,14 @@ This will output something like:
 NUMA System Capabilities
 ========================
 NUMA nodes detected: 2
-CAP_SYS_ADMIN (strict memory binding): no
-CAP_SYS_NICE (strict CPU affinity): yes
+Strict memory binding (get_mempolicy/mbind probe): yes
+Strict CPU affinity (sched_getaffinity/sched_setaffinity probe): yes
 CAP_IPC_LOCK (memory locking): no
 NUMA balancing disabled: no
 
 Hard mode supported: NO
 
 Missing for hard mode:
-  - CAP_SYS_ADMIN (for strict memory binding)
   - kernel.numa_balancing=0 (to prevent automatic migration)
 ```
 

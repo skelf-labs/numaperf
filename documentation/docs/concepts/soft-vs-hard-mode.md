@@ -53,7 +53,7 @@ match region.enforcement() {
 In hard mode, operations **fail** if locality guarantees cannot be enforced:
 
 - Strict enforcement or error
-- Requires system capabilities
+- Requires working memory-binding and affinity syscalls
 - Predictable performance characteristics
 
 ```rust
@@ -102,46 +102,25 @@ if caps.supports_hard_mode() {
 
 | Requirement | Purpose | How to Enable |
 |------------|---------|---------------|
-| `CAP_SYS_ADMIN` | Strict memory binding (MPOL_BIND) | Root or `setcap` |
-| `CAP_SYS_NICE` | Guaranteed CPU affinity | Root or `setcap` |
+| `get_mempolicy` / `mbind` allowed | Strict memory binding (MPOL_BIND) | No capability on the host; check container seccomp |
+| `sched_getaffinity` / `sched_setaffinity` allowed | Own-thread CPU affinity | No capability; check cpuset and seccomp restrictions |
 | NUMA balancing disabled | Prevent page migration | `sysctl kernel.numa_balancing=0` |
 
 ## Enabling Hard Mode
 
-### Option 1: Run as Root
+### Host and Container Access
+
+Binding your own memory and setting your own thread affinity need no capabilities. Detection probes these operations, unmaps the scratch mapping, and preserves the current affinity mask. Use `Capabilities::detect_with_diagnostics()` or `numaperf-bench info capabilities --verbose` for failure reasons.
+
+Docker's default seccomp profile blocks memory-policy calls unless `CAP_SYS_NICE` is added:
 
 ```bash
-sudo ./your-application
+docker run --cap-add SYS_NICE your-image
 ```
 
-### Option 2: Linux Capabilities
+Alternatively, allow `get_mempolicy`, `mbind`, and `set_mempolicy` in a custom seccomp profile. `CAP_SYS_ADMIN` is not needed. For systemd services, check `SystemCallFilter`. `CAP_IPC_LOCK` is separate and only relevant to memory locking beyond the resource limit.
 
-```bash
-# Add capabilities to binary
-sudo setcap cap_sys_admin,cap_sys_nice,cap_ipc_lock+ep ./your-application
-
-# Verify
-getcap ./your-application
-```
-
-### Option 3: Docker
-
-```dockerfile
-FROM rust:latest
-# ... build your app ...
-```
-
-```bash
-docker run --cap-add SYS_ADMIN --cap-add SYS_NICE --cap-add IPC_LOCK your-image
-```
-
-### Option 4: systemd Service
-
-```ini
-[Service]
-ExecStart=/path/to/your-application
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE CAP_IPC_LOCK
-```
+On mbind EPERM, soft mode reports best-effort with the policy not applied. It does not retry with `Preferred`; hard mode returns an error.
 
 ### Disable NUMA Balancing
 
@@ -264,7 +243,7 @@ match NumaRegion::anon_with_mode(..., HardMode::Strict) {
 2. **Check capabilities** at startup, not per-operation
 3. **Use hard mode selectively** for critical data paths
 4. **Log enforcement levels** to track degradation
-5. **Test both modes** in CI with appropriate capabilities
+5. **Test both modes** in CI with the required syscalls allowed
 
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {

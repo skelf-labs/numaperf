@@ -227,7 +227,8 @@ println!("Hard mode: {}", caps.supports_hard_mode());
 
 | Method | Description |
 |--------|-------------|
-| `detect() -> Self` | Detect current capabilities |
+| `detect() -> Self` | Probe binding/affinity and read system settings |
+| `detect_with_diagnostics() -> (Self, Vec<&'static str>)` | Also return failure reasons, including seccomp guidance on EPERM |
 | `supports_hard_mode(&self) -> bool` | Check if hard mode available |
 | `missing_for_hard_mode(&self) -> Vec<&str>` | List missing capabilities |
 | `is_numa_system(&self) -> bool` | Check if multi-node system |
@@ -237,8 +238,8 @@ println!("Hard mode: {}", caps.supports_hard_mode());
 
 | Field | Description |
 |-------|-------------|
-| `strict_memory_binding` | Has CAP_SYS_ADMIN |
-| `strict_cpu_affinity` | Has CAP_SYS_NICE |
+| `strict_memory_binding` | get_mempolicy/mbind probe succeeded |
+| `strict_cpu_affinity` | sched_getaffinity/sched_setaffinity probe succeeded |
 | `memory_locking` | Has CAP_IPC_LOCK |
 | `numa_balancing_disabled` | Kernel NUMA balancing off |
 | `numa_node_count` | Number of NUMA nodes |

@@ -38,20 +38,20 @@ numactl --hardware
 
 ### Required System Capabilities
 
-Different features require different Linux capabilities:
+Binding your own memory and setting your own thread affinity need no Linux capability:
 
 | Feature | Capability | Purpose |
 |---------|-----------|---------|
-| Memory binding | `CAP_SYS_ADMIN` | Strict MPOL_BIND enforcement |
-| CPU affinity | `CAP_SYS_NICE` | Real-time scheduling priority |
-| Memory locking | `CAP_IPC_LOCK` | Prevent page migration |
+| Memory binding | None; syscalls must be allowed | Strict MPOL_BIND enforcement |
+| CPU affinity | None for own threads | Restrict execution to allowed CPUs |
+| Memory locking | `CAP_IPC_LOCK` | Lock memory beyond the resource limit |
 
 ### Hard Mode Requirements
 
 For strict locality guarantees ("hard mode"), you need:
 
-1. **CAP_SYS_ADMIN** - For strict memory binding
-2. **CAP_SYS_NICE** - For guaranteed CPU affinity
+1. **Memory-binding probe succeeds** - `get_mempolicy` and `mbind` on scratch memory
+2. **Affinity probe succeeds** - `sched_getaffinity` and `sched_setaffinity` with the current mask
 3. **NUMA balancing disabled** - Prevent kernel page migration
 
 Check your capabilities:
@@ -60,32 +60,21 @@ Check your capabilities:
 # Using numaperf CLI
 numaperf-bench info capabilities
 
-# Or manually
-cat /proc/self/status | grep Cap
+# Include reasons for failed probes
+numaperf-bench info capabilities --verbose
 ```
 
 ### Enabling Capabilities
 
-**Option 1: Run as root**
+On an ordinary Linux host, these probes work without extra capabilities. Detection unmaps its scratch memory and preserves the original affinity mask.
+
+EPERM means a call is blocked, likely by seccomp. Docker's default profile allows memory-policy calls with `CAP_SYS_NICE`:
+
 ```bash
-sudo ./your-application
+docker run --cap-add SYS_NICE your-image
 ```
 
-**Option 2: Use setcap**
-```bash
-sudo setcap cap_sys_admin,cap_sys_nice,cap_ipc_lock+ep ./your-application
-```
-
-**Option 3: Docker**
-```bash
-docker run --cap-add SYS_ADMIN --cap-add SYS_NICE --cap-add IPC_LOCK ...
-```
-
-**Option 4: systemd service**
-```ini
-[Service]
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE CAP_IPC_LOCK
-```
+Alternatively, allow `get_mempolicy`, `mbind`, and `set_mempolicy` in a custom seccomp profile. `CAP_SYS_ADMIN` is not needed. For systemd services, check `SystemCallFilter` rather than granting capabilities for affinity. Memory locking still uses `CAP_IPC_LOCK` or the process's memory-lock limit.
 
 ### Disabling NUMA Balancing
 
@@ -163,10 +152,13 @@ Capabilities
 ────────────
 Hard mode: NOT SUPPORTED
 
-  [-] CAP_SYS_ADMIN (strict memory binding)
-  [+] CAP_SYS_NICE (strict CPU affinity)
+  [+] Strict memory binding (get_mempolicy/mbind probe)
+  [+] Strict CPU affinity (sched_getaffinity/sched_setaffinity probe)
   [-] CAP_IPC_LOCK (memory locking)
   [-] NUMA balancing disabled
+
+  Missing for hard mode:
+    - kernel.numa_balancing=0 (to prevent automatic migration)
 
 NUMA system: yes (2 nodes)
 ```
@@ -181,9 +173,9 @@ NUMA system: yes (2 nodes)
 
 ### "Permission denied" on memory binding
 
-1. Check capabilities: `capsh --print`
-2. Run with elevated privileges or add capabilities
-3. Consider using soft mode for best-effort locality
+1. Check probe diagnostics: `numaperf-bench info capabilities --verbose`
+2. For Docker's default seccomp profile, add `--cap-add SYS_NICE` or allow the memory-policy syscalls in a custom profile
+3. Soft mode reports best-effort on EPERM with the policy not applied; it does not retry with `Preferred`
 
 ### "Affinity not applied"
 

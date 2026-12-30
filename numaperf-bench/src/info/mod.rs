@@ -11,18 +11,24 @@ use std::sync::Arc;
 
 pub fn run(args: InfoArgs) -> Result<(), Box<dyn std::error::Error>> {
     let topo = Arc::new(Topology::discover()?);
-    let caps = Capabilities::detect();
+    let (caps, missing) = Capabilities::detect_with_diagnostics();
     let current_affinity = get_affinity().ok();
 
     match args.format {
-        OutputFormat::Text => print_text(&topo, &caps, current_affinity.as_ref(), &args),
-        OutputFormat::Json => print_json(&topo, &caps, current_affinity.as_ref(), &args),
+        OutputFormat::Text => print_text(&topo, &caps, &missing, current_affinity.as_ref(), &args),
+        OutputFormat::Json => print_json(&topo, &caps, &missing, current_affinity.as_ref(), &args),
     }
 
     Ok(())
 }
 
-fn print_text(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, args: &InfoArgs) {
+fn print_text(
+    topo: &Topology,
+    caps: &Capabilities,
+    missing: &[&str],
+    affinity: Option<&CpuSet>,
+    args: &InfoArgs,
+) {
     match args.section {
         InfoSection::All => {
             println!("=== numaperf System Information ===\n");
@@ -30,7 +36,7 @@ fn print_text(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, a
             println!();
             topology::print_distances(topo);
             println!();
-            capabilities::print_capabilities(caps, args.verbose);
+            capabilities::print_capabilities(caps, missing, args.verbose);
             if let Some(aff) = affinity {
                 println!();
                 affinity::print_affinity(topo, aff);
@@ -40,7 +46,7 @@ fn print_text(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, a
             topology::print_topology(topo, args.verbose);
         }
         InfoSection::Capabilities => {
-            capabilities::print_capabilities(caps, args.verbose);
+            capabilities::print_capabilities(caps, missing, args.verbose);
         }
         InfoSection::Affinity => {
             if let Some(aff) = affinity {
@@ -55,12 +61,18 @@ fn print_text(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, a
     }
 }
 
-fn print_json(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, args: &InfoArgs) {
+fn print_json(
+    topo: &Topology,
+    caps: &Capabilities,
+    missing: &[&str],
+    affinity: Option<&CpuSet>,
+    args: &InfoArgs,
+) {
     let output = match args.section {
         InfoSection::All => {
             let full = json_output::FullSystemInfo {
                 topology: json_output::build_topology_info(topo),
-                capabilities: json_output::build_capabilities_info(caps),
+                capabilities: json_output::build_capabilities_info(caps, missing),
                 affinity: affinity.map(|a| json_output::build_affinity_info(topo, a)),
             };
             serde_json::to_string_pretty(&full).unwrap()
@@ -70,7 +82,7 @@ fn print_json(topo: &Topology, caps: &Capabilities, affinity: Option<&CpuSet>, a
             serde_json::to_string_pretty(&info).unwrap()
         }
         InfoSection::Capabilities => {
-            let info = json_output::build_capabilities_info(caps);
+            let info = json_output::build_capabilities_info(caps, missing);
             serde_json::to_string_pretty(&info).unwrap()
         }
         InfoSection::Affinity => {

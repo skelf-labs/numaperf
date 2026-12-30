@@ -14,14 +14,17 @@ Hard mode ensures that if your application starts successfully, you have guarant
 
 ## Capability Requirements
 
-Hard mode requires specific Linux capabilities and kernel settings.
+Hard mode needs working memory-binding and affinity syscalls, plus the kernel settings below.
 
 ### Required Capabilities
 
-| Capability | Purpose | How to Get It |
-|------------|---------|---------------|
-| `CAP_SYS_ADMIN` | Strict memory binding with `MPOL_BIND` | Run as root, or use `setcap` |
-| `CAP_SYS_NICE` | Strict CPU affinity with realtime scheduling | Run as root, or use `setcap` |
+No capability is required for `mbind(MPOL_BIND)` or `set_mempolicy` on your own memory, or `sched_setaffinity` on your own threads. `MPOL_MF_MOVE_ALL` requires `CAP_SYS_NICE`, but numaperf passes no migration flags. See [mbind(2)](https://man7.org/linux/man-pages/man2/mbind.2.html) and [sched_setaffinity(2)](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html).
+
+`Capabilities::detect()` probes `get_mempolicy` and `mbind` on a small scratch mapping, then unmaps it. It also reads and reapplies the current thread's affinity mask, preserving it. `CAP_IPC_LOCK` is still reported separately for memory locking; it is not a hard-mode requirement.
+
+Container seccomp filters can block these syscalls with `EPERM`. Docker's [default profile](https://github.com/moby/profiles/blob/main/seccomp/default.json) allows the memory-policy calls with `CAP_SYS_NICE`. Use `--cap-add SYS_NICE` or a custom seccomp profile allowing `get_mempolicy`, `mbind`, and `set_mempolicy`; `CAP_SYS_ADMIN` is not required. Affinity needs its syscalls allowed, not an extra capability.
+
+On `mbind` EPERM, soft mode reports best-effort with the requested policy **not applied**. It does not retry with `Preferred`; hard mode returns an error.
 
 ### Required Kernel Settings
 
@@ -31,13 +34,13 @@ Hard mode requires specific Linux capabilities and kernel settings.
 
 ## Checking Capabilities
 
-Use `Capabilities::detect()` to check your system:
+Use `Capabilities::detect_with_diagnostics()` to check your system and retain probe failure reasons:
 
 ```rust
 use numaperf::Capabilities;
 
 fn main() {
-    let caps = Capabilities::detect();
+    let (caps, missing) = Capabilities::detect_with_diagnostics();
 
     println!("System Capabilities:");
     println!("  NUMA nodes: {}", caps.numa_node_count);
@@ -50,7 +53,7 @@ fn main() {
         println!("\nHard mode is SUPPORTED");
     } else {
         println!("\nHard mode is NOT supported. Missing:");
-        for cap in caps.missing_for_hard_mode() {
+        for cap in missing {
             println!("  - {}", cap);
         }
     }
@@ -59,55 +62,22 @@ fn main() {
 
 ## Enabling Capabilities
 
-### Option 1: Run as Root
-
-The simplest approach for development and testing:
+On an ordinary Linux host, run your application as an unprivileged user. Check syscall access with:
 
 ```bash
-sudo cargo run --example worker_pool
+numaperf-bench info capabilities --verbose
+numaperf-bench info capabilities --format json
 ```
 
-### Option 2: Set Capabilities on Binary
+Both formats include failure reasons; JSON retains the existing boolean fields and adds `missing_for_hard_mode`.
 
-For production, grant specific capabilities to your binary:
+For Docker's default seccomp profile:
 
 ```bash
-# Build the release binary
-cargo build --release
-
-# Grant required capabilities
-sudo setcap 'cap_sys_admin,cap_sys_nice+ep' target/release/myapp
-
-# Verify
-getcap target/release/myapp
+docker run --cap-add SYS_NICE myimage
 ```
 
-### Option 3: Container with Capabilities
-
-When running in Docker/Podman:
-
-```bash
-docker run --cap-add SYS_ADMIN --cap-add SYS_NICE myimage
-```
-
-Or in a Dockerfile/compose file:
-
-```yaml
-services:
-  myapp:
-    cap_add:
-      - SYS_ADMIN
-      - SYS_NICE
-```
-
-### Option 4: Systemd Service
-
-For systemd-managed services, use `AmbientCapabilities`:
-
-```ini
-[Service]
-AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_NICE
-```
+A custom seccomp profile can allow the memory-policy calls without adding capabilities. For systemd services, ensure any `SystemCallFilter` allows the memory-policy and affinity calls. Grant `CAP_IPC_LOCK` separately only if your application needs memory locking beyond its resource limit.
 
 ## Disabling NUMA Balancing
 
@@ -276,7 +246,7 @@ Before deploying with hard mode:
 - [ ] Verify NUMA hardware is present (`lscpu | grep NUMA`)
 - [ ] Check kernel NUMA support (`cat /proc/cmdline | grep numa`)
 - [ ] Disable NUMA balancing (`cat /proc/sys/kernel/numa_balancing` should be 0)
-- [ ] Grant required capabilities to the binary
+- [ ] Verify memory-binding and affinity probes succeed in the deployment environment
 - [ ] Test with `Capabilities::detect()` in your startup code
 - [ ] Handle `HardModeUnavailable` errors gracefully
 - [ ] Monitor locality metrics in production
@@ -285,9 +255,9 @@ Before deploying with hard mode:
 
 ### "Hard mode unavailable: permission denied"
 
-**Cause**: Missing capabilities
+**Cause**: A syscall is blocked, likely by seccomp.
 
-**Fix**: Run as root or grant capabilities with `setcap`
+**Fix**: Check `numaperf-bench info capabilities --verbose`. For Docker's memory-policy restrictions, use `--cap-add SYS_NICE` or a custom seccomp profile allowing the required syscalls. Own-thread affinity needs no capability.
 
 ### "Hard mode unavailable: affinity not fully applied"
 

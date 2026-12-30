@@ -38,6 +38,7 @@ pub struct CapabilitiesInfo {
     pub numa_balancing_disabled: bool,
     pub numa_node_count: usize,
     pub is_numa_system: bool,
+    pub missing_for_hard_mode: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -83,7 +84,7 @@ pub fn build_distance_matrix(topo: &Topology) -> Vec<Vec<Option<u32>>> {
         .collect()
 }
 
-pub fn build_capabilities_info(caps: &Capabilities) -> CapabilitiesInfo {
+pub fn build_capabilities_info(caps: &Capabilities, missing: &[&str]) -> CapabilitiesInfo {
     CapabilitiesInfo {
         hard_mode_supported: caps.supports_hard_mode(),
         strict_memory_binding: caps.strict_memory_binding,
@@ -92,6 +93,7 @@ pub fn build_capabilities_info(caps: &Capabilities) -> CapabilitiesInfo {
         numa_balancing_disabled: caps.numa_balancing_disabled,
         numa_node_count: caps.numa_node_count,
         is_numa_system: caps.is_numa_system(),
+        missing_for_hard_mode: missing.iter().map(|reason| (*reason).to_string()).collect(),
     }
 }
 
