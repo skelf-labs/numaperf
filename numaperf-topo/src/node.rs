@@ -14,8 +14,8 @@ pub struct NumaNode {
     cpus: CpuSet,
     /// Total memory in bytes, if known.
     memory_bytes: Option<u64>,
-    /// Distances to other nodes (indexed by node ID).
-    distances: Vec<u32>,
+    /// Distances to other nodes, by node ID. IDs can have gaps.
+    distances: Vec<(NodeId, u32)>,
 }
 
 impl NumaNode {
@@ -38,14 +38,14 @@ impl NumaNode {
 
     /// Set the distance table for this node (builder pattern).
     #[allow(dead_code)]
-    pub(crate) fn with_distances(mut self, distances: Vec<u32>) -> Self {
+    pub(crate) fn with_distances(mut self, distances: Vec<(NodeId, u32)>) -> Self {
         self.distances = distances;
         self
     }
 
     /// Set the distance table for this node (in-place).
     #[allow(dead_code)]
-    pub(crate) fn set_distances(&mut self, distances: Vec<u32>) {
+    pub(crate) fn set_distances(&mut self, distances: Vec<(NodeId, u32)>) {
         self.distances = distances;
     }
 
@@ -84,7 +84,10 @@ impl NumaNode {
     /// Returns `None` if the distance is not known. A distance of 10 typically
     /// represents local access, while higher values indicate remote access.
     pub fn distance_to(&self, other: NodeId) -> Option<u32> {
-        self.distances.get(other.as_u32() as usize).copied()
+        self.distances
+            .iter()
+            .find(|(id, _)| *id == other)
+            .map(|(_, distance)| *distance)
     }
 
     /// Check if this is a local access (distance <= 10).
@@ -117,7 +120,7 @@ mod tests {
 
         let node = NumaNode::new(NodeId::new(0), cpus)
             .with_memory(16 * 1024 * 1024 * 1024)
-            .with_distances(vec![10, 20]);
+            .with_distances(vec![(NodeId::new(0), 10), (NodeId::new(1), 20)]);
 
         assert_eq!(node.id(), NodeId::new(0));
         assert_eq!(node.cpu_count(), 4);
