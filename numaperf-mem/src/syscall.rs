@@ -159,7 +159,8 @@ fn node_mask_to_bits(mask: &numaperf_core::NodeMask) -> (Vec<libc::c_ulong>, lib
     // mbind expects an array of unsigned longs
     // On 64-bit Linux, c_ulong is 64 bits
     let nodemask = vec![bits as libc::c_ulong];
-    let maxnode = 64 as libc::c_ulong;
+    // The kernel reads `maxnode - 1` bits of the mask, so 64 would drop node 63.
+    let maxnode = (numaperf_core::NodeMask::MAX_NODES + 1) as libc::c_ulong;
 
     (nodemask, maxnode)
 }
@@ -226,6 +227,23 @@ mod tests {
         }
 
         munmap(result.ptr, result.len).expect("munmap should succeed");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn mbind_args_cover_the_last_node() {
+        let last = numaperf_core::NodeId::new(numaperf_core::NodeMask::MAX_NODES as u32 - 1);
+        let mask = numaperf_core::NodeMask::single(last);
+
+        for policy in [
+            MemPolicy::Bind(mask.clone()),
+            MemPolicy::Preferred(last),
+            MemPolicy::Interleave(mask),
+        ] {
+            let (_, nodemask, maxnode) = policy_to_mbind_args(&policy);
+            assert_eq!(nodemask, vec![1 << 63]);
+            assert_eq!(maxnode, 65);
+        }
     }
 
     #[test]
