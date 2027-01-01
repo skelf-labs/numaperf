@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `CpuSet` implements `FromStr`; parse error cases are covered by tests (#17)
 
+### Fixed
+
+- `mbind` is called with `maxnode` 65, so a policy for node 63 is no longer dropped (#13)
+
 ## [0.2.1] - 2026-12-24
 
 ### Added
